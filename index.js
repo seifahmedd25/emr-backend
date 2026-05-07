@@ -1,6 +1,6 @@
 const express = require('express');
 const cors = require('cors');
-const { MongoClient } = require('mongodb');
+const { MongoClient, ObjectId } = require('mongodb');
 
 const app = express();
 app.use(cors());
@@ -10,55 +10,72 @@ const MONGO_URI = process.env.MONGO_URI;
 const DB_NAME = 'emr_db';
 const COLLECTION = 'patients';
 
-let client;
-
+// Always create a fresh connection per request to avoid "Topology is closed"
 async function getDb() {
-    if (!client) {
-        client = new MongoClient(MONGO_URI);
-        await client.connect();
-    }
-    return client.db(DB_NAME);
+    const client = new MongoClient(MONGO_URI, {
+        serverSelectionTimeoutMS: 5000,
+    });
+    await client.connect();
+    return { db: client.db(DB_NAME), client };
 }
 
 // Health check
-app.get('/', (req, res) => {
-    res.json({ status: 'EMR MongoDB API is running ✅' });
+app.get('/', async (req, res) => {
+    try {
+        const { db, client } = await getDb();
+        await db.command({ ping: 1 });
+        await client.close();
+        res.json({ status: 'EMR MongoDB API running', mongo: 'connected' });
+    } catch (err) {
+        res.status(500).json({ status: 'API running but MongoDB error', error: err.message });
+    }
 });
 
 // GET all patients
 app.get('/patients', async (req, res) => {
+    let client;
     try {
-        const db = await getDb();
-        const patients = await db.collection(COLLECTION).find({}).toArray();
+        const conn = await getDb();
+        client = conn.client;
+        const patients = await conn.db.collection(COLLECTION).find({}).toArray();
         res.json(patients);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        if (client) await client.close();
     }
 });
 
-// POST - add patient
+// POST add patient
 app.post('/patients', async (req, res) => {
+    let client;
     try {
-        const db = await getDb();
+        const conn = await getDb();
+        client = conn.client;
         const patient = { ...req.body, created_at: new Date() };
-        const result = await db.collection(COLLECTION).insertOne(patient);
+        const result = await conn.db.collection(COLLECTION).insertOne(patient);
         res.json({ success: true, id: result.insertedId });
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        if (client) await client.close();
     }
 });
 
 // DELETE patient
 app.delete('/patients/:id', async (req, res) => {
+    let client;
     try {
-        const { ObjectId } = require('mongodb');
-        const db = await getDb();
-        await db.collection(COLLECTION).deleteOne({ _id: new ObjectId(req.params.id) });
+        const conn = await getDb();
+        client = conn.client;
+        await conn.db.collection(COLLECTION).deleteOne({ _id: new ObjectId(req.params.id) });
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        if (client) await client.close();
     }
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+const PORT = process.env.PORT || 8080;
+app.listen(PORT, () => console.log('Server running on port ' + PORT));
